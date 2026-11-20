@@ -1004,11 +1004,15 @@ def cmd_epmc(args):
 NO_ABSTRACT_MARKS = ("[no abstract available]", "no abstract available")
 
 
+class ImportSkip(Exception):
+    """这个导出文件读不了：跳过它、别的照常导入（全部读不了才停）。"""
+
+
 def _read_text(path):
     with open(path, "rb") as f:
         raw = f.read()
     if raw[:4] == b"PK\x03\x04" or raw[:8] == b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1":
-        die("%s 是 Excel 文件，读不了。请回数据库重新导出：WoS 选 Plain text 或 Tab delimited，"
+        raise ImportSkip("%s 是 Excel 文件，读不了。请回数据库重新导出：WoS 选 Plain text 或 Tab delimited，"
             "Scopus 选 CSV 或 RIS（都要带摘要）。" % path)
     if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
         return raw.decode("utf-16")
@@ -1182,7 +1186,7 @@ def sniff_export(path, text):
         return "WoS 制表符分隔", _parse_tsv_wos
     if "," in first and ("EID" in first or "Source title" in first) and "Title" in first:
         return "Scopus CSV", _parse_scopus_csv
-    die("认不出 %s 是什么格式。能读的：WoS 纯文本（savedrecs.txt）、WoS 制表符分隔、Scopus CSV、RIS。\n"
+    raise ImportSkip("认不出 %s 是什么格式。能读的：WoS 纯文本（savedrecs.txt）、WoS 制表符分隔、Scopus CSV、RIS。\n"
         "  BibTeX、Excel 读不了，请回数据库按上面四种之一重新导出（带摘要）。" % path)
 
 
@@ -1210,12 +1214,17 @@ def cmd_import(args):
     else:
         cfg_sent = []
 
-    src_rows = []         # [(来源, 文件, rows)]
+    src_rows, skipped = [], []         # [(来源, 文件, rows)]
     for p in args.inputs:
         if not os.path.exists(p):
             die("导入文件不存在：%s" % p)
-        text = _read_text(p)
-        fmt, fn = sniff_export(p, text)
+        try:
+            text = _read_text(p)
+            fmt, fn = sniff_export(p, text)
+        except ImportSkip as e:
+            print("  !! 跳过 %s —— %s" % (os.path.basename(p), e))
+            skipped.append(p)
+            continue
         rows = fn(text)
         unknown = [r for r in rows if r.pop("_src_known", True) is False]
         if unknown:
@@ -1226,7 +1235,9 @@ def cmd_import(args):
                 print("  ! %s 是 RIS，认不出来自哪个数据库，先记成 database:RIS——"
                       "知道来源的话加 --source WoS 或 --source Scopus 重跑。" % os.path.basename(p))
         if not rows:
-            die("%s（认作 %s）一条记录也没读出来——检查导出时是不是选错了格式。" % (p, fmt))
+            print("  !! 跳过 %s —— 认作 %s，可一条记录也没读出来，检查导出时是不是选错了格式。" % (os.path.basename(p), fmt))
+            skipped.append(p)
+            continue
         src = collections.Counter(r["found_via"].split(":", 1)[1] for r in rows).most_common(1)[0][0]
         n_ab = sum(1 for r in rows if r["has_abstract"] == "Y")
         print("读入 %s：%s，%d 条（%s），带摘要 %d 条（%.0f%%）"
@@ -1235,6 +1246,12 @@ def cmd_import(args):
             print("  !! 一半以上没有摘要——多半导出时没选带摘要的完整记录（WoS 选 Full Record，Scopus 勾 Abstract）。"
                   "没摘要的只能标 unclear，建议回数据库重新导出。")
         src_rows.append((src, p, rows))
+
+    if not src_rows:
+        die("给的导出文件一个都读不了（见上面）。请回数据库按 WoS 纯文本 / 制表符分隔、Scopus CSV、RIS 之一重新导出（带摘要）。")
+    if skipped:
+        print("  !! 跳过了 %d 个文件：%s。写进降级记录，收尾汇报提醒用户重导；别的照常往下。"
+              % (len(skipped), "、".join(os.path.basename(x) for x in skipped)))
 
     for p in (args.also or []):
         if not os.path.exists(p):
