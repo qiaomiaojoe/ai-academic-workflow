@@ -15,6 +15,8 @@ oa_search.py · 系统综述检索执行器（OpenAlex 主引擎 + Europe PMC �
   rank       records.csv → 按相关度排好序的筛选台账骨架（**只排序不排除**）
   merge      合并分片筛选结果回台账 + 报进度与续跑位置
   add        手工补充文献进台账（书 / 书章 / 库外经典），found_via=manual
+  import     读学员自己从 WoS / Scopus 导出的文件（WoS 纯文本、WoS 制表符分隔、Scopus CSV、RIS），
+             合并去重成和 fetch 一样的 records.csv（不连网）；--also 可并上 OpenAlex 抓的 records.csv
 
 配置文件（JSON，UTF-8）
 {
@@ -34,6 +36,7 @@ oa_search.py · 系统综述检索执行器（OpenAlex 主引擎 + Europe PMC �
   python3 oa_search.py fetch  -c config.json -o 文献/检索筛选/records
   python3 oa_search.py cite   -c config.json --dois-file included_dois.txt -o .../补漏
   python3 oa_search.py epmc   -q '(AI) AND (MESH:"Education, Nursing")' -o .../epmc
+  python3 oa_search.py import -i savedrecs.txt scopus.csv -c config.json -o 文献/检索筛选/records
 
 约定：所有请求带 mailto 进 OpenAlex 礼貌池；失败重试 3 次；不静默吞错。
 OpenAlex 翻页（游标第二页起）要 API key（https://help.openalex.org/api/authentication/）：
@@ -47,6 +50,7 @@ import base64
 import collections
 import csv
 import http.client
+import io
 import json
 import os
 import re
@@ -991,6 +995,319 @@ def cmd_epmc(args):
     return uniq
 
 
+# ---------------------------------------------------------------- import（学员自己的检索结果）
+#
+# 学员在 Web of Science / Scopus 里自己检索、导出，再交给本流程去重、排序、筛选、出表。
+# 只做机械动作：认格式、拆字段、合并去重、数数。不连网，不做任何纳入排除判断。
+# 认得四种：WoS 纯文本（savedrecs.txt）、WoS 制表符分隔、Scopus CSV、RIS（WoS / Scopus 都能导）。
+
+NO_ABSTRACT_MARKS = ("[no abstract available]", "no abstract available")
+
+
+def _read_text(path):
+    with open(path, "rb") as f:
+        raw = f.read()
+    if raw[:4] == b"PK\x03\x04" or raw[:8] == b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1":
+        die("%s 是 Excel 文件，读不了。请回数据库重新导出：WoS 选 Plain text 或 Tab delimited，"
+            "Scopus 选 CSV 或 RIS（都要带摘要）。" % path)
+    if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        return raw.decode("utf-16")
+    for enc in ("utf-8-sig", "gb18030"):
+        try:
+            return raw.decode(enc)
+        except UnicodeDecodeError:
+            pass
+    return raw.decode("latin-1")
+
+
+def _clean_abstract(ab):
+    ab = re.sub(r"\s+", " ", (ab or "")).strip()
+    return "" if ab.lower() in NO_ABSTRACT_MARKS else ab
+
+
+def _year(v):
+    m = re.search(r"(1[89]|20)\d\d", str(v or ""))
+    return m.group(0) if m else ""
+
+
+def _wos_type(dt):
+    dt = (dt or "").lower()
+    for k, v in (("review", "review"), ("proceedings", "proceedings-paper"), ("book chapter", "book-chapter"),
+                 ("editorial", "editorial"), ("letter", "letter"), ("article", "article")):
+        if k in dt:
+            return v
+    return dt.strip()
+
+
+def _record(src, **kw):
+    r = {c: "" for c in COLS}
+    r.update({k: (v if v is not None else "") for k, v in kw.items()})
+    r["doi"] = norm_doi(r["doi"])
+    r["title"] = re.sub(r"\s+", " ", r["title"]).strip()
+    r["abstract"] = _clean_abstract(r["abstract"])
+    r["has_abstract"] = "Y" if r["abstract"] else "N"
+    r["year"] = _year(r["year"])
+    r["found_via"] = "database:%s" % src
+    r["uid"] = r["doi"] or r.pop("_alt_id", "") or norm_title(r["title"])[:60]
+    r.pop("_alt_id", None)
+    return r
+
+
+def _wos_rows(fields_list):
+    """fields_list：每条记录一个 {两字母字段: [值,…]}。WoS 纯文本和制表符分隔共用。"""
+    out = []
+    for f in fields_list:
+        g = lambda k, sep=" ": sep.join(x.strip() for x in f.get(k, []) if x.strip())  # noqa: E731
+        if not (g("TI") or g("DI")):
+            continue
+        out.append(_record(
+            "WoS", title=g("TI"), doi=g("DI"), year=g("PY") or g("EA"), date=g("PD"),
+            journal=g("SO"), authors=g("AU", "; "), type=_wos_type(g("DT")), language=g("LA"),
+            cited_by=g("TC"), n_refs=g("NR"), abstract=g("AB"),
+            _alt_id=("wos:" + g("UT").replace("WOS:", "")) if g("UT") else ""))
+    return out
+
+
+def _parse_wos_plain(text):
+    recs, cur, tag = [], {}, None
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        if line.startswith("   ") and tag:
+            cur.setdefault(tag, []).append(line.strip())
+            continue
+        t = line[:2]
+        if t == "ER":
+            if cur:
+                recs.append(cur)
+            cur, tag = {}, None
+            continue
+        if t in ("FN", "VR", "EF"):
+            tag = None
+            continue
+        tag = t
+        cur.setdefault(tag, []).append(line[3:].strip())
+    if cur:
+        recs.append(cur)
+    # 多行的 AU 是一人一行，TI / AB 是一段话断成几行——_wos_rows 用空格把它们接回去
+    return _wos_rows(recs)
+
+
+def _parse_tsv_wos(text):
+    lines = [l for l in text.splitlines() if l.strip()]
+    head = [h.strip() for h in lines[0].split("\t")]
+    recs = []
+    for l in lines[1:]:
+        vals = l.split("\t")
+        d = {}
+        for i, h in enumerate(head):
+            if h and i < len(vals) and vals[i].strip():
+                d[h] = [vals[i]]
+        if "AU" in d:
+            d["AU"] = [d["AU"][0].replace(";", "; ").replace(";  ", "; ")]
+        recs.append(d)
+    return _wos_rows(recs)
+
+
+def _parse_scopus_csv(text):
+    rows = list(csv.DictReader(io.StringIO(text)))
+    out = []
+    for r in rows:
+        r = {(k or "").strip().lstrip("﻿"): (v or "") for k, v in r.items()}
+        if not (r.get("Title") or r.get("DOI")):
+            continue
+        out.append(_record(
+            "Scopus", title=r.get("Title"), doi=r.get("DOI"), year=r.get("Year"),
+            journal=r.get("Source title"), authors=r.get("Authors"),
+            type=(r.get("Document Type") or "").strip().lower().replace(" ", "-"),
+            language=r.get("Language of Original Document"), cited_by=r.get("Cited by"),
+            oa_url="", abstract=r.get("Abstract"),
+            _alt_id=("scopus:" + r["EID"].strip()) if (r.get("EID") or "").strip() else ""))
+    return out
+
+
+def _parse_ris(text):
+    recs, cur = [], {}
+    tag = None
+    for line in text.splitlines():
+        m = re.match(r"^([A-Z][A-Z0-9])  -\s?(.*)$", line)
+        if m:
+            tag, val = m.group(1), m.group(2).strip()
+            if tag == "ER":
+                if cur:
+                    recs.append(cur)
+                cur, tag = {}, None
+                continue
+            cur.setdefault(tag, []).append(val)
+        elif line.strip() and tag in ("AB", "N2", "TI", "T1"):
+            cur[tag][-1] += " " + line.strip()  # 有的导出把长摘要折成几行
+    if cur:
+        recs.append(cur)
+    out = []
+    for f in recs:
+        g = lambda *ks: next((f[k][0] for k in ks if f.get(k) and f[k][0]), "")  # noqa: E731
+        blob = " ".join(" ".join(v) for v in f.values()).lower()
+        if "scopus" in (g("DB") + g("UR") + g("DP")).lower() or "scopus.com" in blob:
+            src = "Scopus"
+        elif g("AN").upper().startswith("WOS:") or "web of science" in (g("DB") + g("DP")).lower():
+            src = "WoS"
+        else:
+            src = ""
+        title = g("TI", "T1", "CT")
+        if not (title or g("DO")):
+            continue
+        ty = {"JOUR": "article", "CONF": "proceedings-paper", "CPAPER": "proceedings-paper",
+              "CHAP": "book-chapter", "BOOK": "book"}.get(g("TY").upper(), g("TY").lower())
+        an = g("AN")
+        alt = ("wos:" + an[4:]) if an.upper().startswith("WOS:") else (("scopus:" + an) if src == "Scopus" and an else "")
+        r = _record(src or "RIS", title=title, doi=g("DO", "DI"), year=g("PY", "Y1", "DA"),
+                    journal=g("T2", "JO", "JF", "SO", "JA", "T3"),
+                    authors="; ".join(f.get("AU", []) or f.get("A1", [])), type=ty,
+                    language=g("LA"), abstract=g("AB", "N2"), _alt_id=alt)
+        r["_src_known"] = bool(src)
+        out.append(r)
+    return out
+
+
+def sniff_export(path, text):
+    """认格式。返回 (格式名, 解析函数)。"""
+    head = text.lstrip("﻿")[:4000]
+    first = head.splitlines()[0] if head.strip() else ""
+    if re.match(r"^(FN |VR |PT [A-Z])", head) or re.search(r"(?m)^PT [JBSP]\s*$", head[:400]):
+        return "WoS 纯文本", _parse_wos_plain
+    if re.search(r"(?m)^TY  - ", head):
+        return "RIS", _parse_ris
+    cols = [c.strip().strip('"') for c in first.split("\t")]
+    if "\t" in first and "PT" in cols and ("TI" in cols or "UT" in cols):
+        return "WoS 制表符分隔", _parse_tsv_wos
+    if "," in first and ("EID" in first or "Source title" in first) and "Title" in first:
+        return "Scopus CSV", _parse_scopus_csv
+    die("认不出 %s 是什么格式。能读的：WoS 纯文本（savedrecs.txt）、WoS 制表符分隔、Scopus CSV、RIS。\n"
+        "  BibTeX、Excel 读不了，请回数据库按上面四种之一重新导出（带摘要）。" % path)
+
+
+def _better(a, b):
+    """同一篇在两个来源里都有：留信息多的那条，空字段用另一条补上。"""
+    keep, other = (a, b) if (a["has_abstract"] == "Y" or b["has_abstract"] != "Y") else (b, a)
+    for k in ("doi", "year", "journal", "authors", "abstract", "language", "type", "oa_url"):
+        if not keep.get(k) and other.get(k):
+            keep[k] = other[k]
+    keep["has_abstract"] = "Y" if keep.get("abstract") else "N"
+    if keep.get("doi") and not str(keep.get("uid", "")).startswith("10."):
+        keep["uid"] = keep["doi"]
+    try:
+        keep["cited_by"] = max(int(keep.get("cited_by") or 0), int(other.get("cited_by") or 0))
+    except ValueError:
+        pass
+    return keep
+
+
+def cmd_import(args):
+    csv.field_size_limit(min(sys.maxsize, 2 ** 31 - 1))
+    blocks = load_cfg(args.config)["blocks"] if args.config else []
+    if args.config:
+        cfg_sent = load_cfg(args.config).get("sentinels") or []
+    else:
+        cfg_sent = []
+
+    src_rows = []         # [(来源, 文件, rows)]
+    for p in args.inputs:
+        if not os.path.exists(p):
+            die("导入文件不存在：%s" % p)
+        text = _read_text(p)
+        fmt, fn = sniff_export(p, text)
+        rows = fn(text)
+        unknown = [r for r in rows if r.pop("_src_known", True) is False]
+        if unknown:
+            if args.source:
+                for r in unknown:
+                    r["found_via"] = "database:%s" % args.source
+            else:
+                print("  ! %s 是 RIS，认不出来自哪个数据库，先记成 database:RIS——"
+                      "知道来源的话加 --source WoS 或 --source Scopus 重跑。" % os.path.basename(p))
+        if not rows:
+            die("%s（认作 %s）一条记录也没读出来——检查导出时是不是选错了格式。" % (p, fmt))
+        src = collections.Counter(r["found_via"].split(":", 1)[1] for r in rows).most_common(1)[0][0]
+        n_ab = sum(1 for r in rows if r["has_abstract"] == "Y")
+        print("读入 %s：%s，%d 条（%s），带摘要 %d 条（%.0f%%）"
+              % (os.path.basename(p), fmt, len(rows), src, n_ab, 100.0 * n_ab / len(rows)))
+        if n_ab < 0.5 * len(rows):
+            print("  !! 一半以上没有摘要——多半导出时没选带摘要的完整记录（WoS 选 Full Record，Scopus 勾 Abstract）。"
+                  "没摘要的只能标 unclear，建议回数据库重新导出。")
+        src_rows.append((src, p, rows))
+
+    for p in (args.also or []):
+        if not os.path.exists(p):
+            die("--also 文件不存在：%s" % p)
+        rows = read_csv(p)
+        for r in rows:
+            r.setdefault("found_via", "")
+            if not r["found_via"]:
+                r["found_via"] = "database:OpenAlex"
+        src = collections.Counter((r["found_via"].split(":", 1) + [""])[1] or r["found_via"]
+                                  for r in rows).most_common(1)[0][0] if rows else "OpenAlex"
+        print("并入 %s：%d 条（%s）" % (os.path.basename(p), len(rows), src))
+        src_rows.append((src, p, rows))
+
+    # 识别数按来源（去重前）
+    ident = collections.OrderedDict()
+    for src, p, rows in src_rows:
+        ident.setdefault(src, [0, 0])
+        ident[src][0] += len(rows)
+        ident[src][1] += 1
+
+    # 合并去重：DOI → 归一化题名；同一来源内的重复（分批导出重叠）和跨来源重复分开数
+    by_key, order = {}, []
+    dup_within = dup_cross = 0
+    for src, p, rows in src_rows:
+        for r in rows:
+            if blocks:
+                hay = ((r.get("title") or "") + " " + (r.get("abstract") or "")).lower()
+                hits = [b.get("name", "块%d" % (i + 1)) for i, b in enumerate(blocks)
+                        if any(term_re(clean_term(t)).search(hay) for t in b["terms"] if clean_term(t))]
+                r["blocks_hit"], r["n_blocks_hit"] = "|".join(hits), len(hits)
+            keys = [k for k in (norm_doi(r.get("doi")), norm_title(r.get("title"))) if k]
+            hit = next((by_key[k] for k in keys if k in by_key), None)
+            if hit is None:
+                for k in keys:
+                    by_key[k] = r
+                order.append(r)
+                continue
+            if hit["found_via"] == r["found_via"]:
+                dup_within += 1
+            else:
+                dup_cross += 1
+            kept = _better(hit, r)
+            if kept is not hit:   # 换成了信息更多的那条：把它放回原来的位置
+                order[order.index(hit)] = kept
+            for k in keys + [norm_doi(kept.get("doi")), norm_title(kept.get("title"))]:
+                if k:
+                    by_key[k] = kept
+    rows = order
+    write_out(rows, args.out, "（导入）")
+
+    total = sum(v[0] for v in ident.values())
+    n_ab = sum(1 for r in rows if r.get("has_abstract") == "Y")
+    print("\nPRISMA · Identification（导入，按来源，去重前）：")
+    for s, (n, nf) in ident.items():
+        print("  %-10s %d 条（%d 个文件）" % (s, n, nf))
+    print("  合计 %d 条 → 去重删除 %d 条（来源内重复 %d：多半是分批导出有重叠；跨来源重复 %d）→ 去重后待筛 %d 条"
+          % (total, dup_within + dup_cross, dup_within, dup_cross, len(rows)))
+    print("  摘要覆盖：%d/%d (%.0f%%)；无摘要的不得据题名排除。" % (n_ab, len(rows), 100.0 * n_ab / max(len(rows), 1)))
+    print("  这些数直接抄进选择流程；检索式和检索日期以学员在数据库里实际用的为准，不要替学员编。")
+    if not blocks:
+        print("!! 没给 -c：blocks_hit 留空。后面 rank 一定要给 -c，不然排序退化。")
+
+    sent = [norm_doi(x) for x in (args.sentinels or cfg_sent) if norm_doi(x)]
+    if sent:
+        have = {norm_doi(r.get("doi")) for r in rows}
+        miss = [d for d in sent if d not in have]
+        print("\n种子文献在导入结果里：%d/%d" % (len(sent) - len(miss), len(sent)))
+        for d in miss:
+            print("  ❌ %s 不在导入结果里（如实记进检索记录；导入模式下不改学员的检索式）" % d)
+    return rows
+
+
 # ---------------------------------------------------------------- main
 
 def main():
@@ -1031,6 +1348,14 @@ def main():
     ad.add_argument("--dois", nargs="*", help="有 DOI 的走 OpenAlex 取题录")
     ad.add_argument("--csv", help="手工题录 CSV，至少含 title 列（可含 doi/year/journal/publisher/oa_url）")
     ad.add_argument("--reason", help="补充理由，写进 found_via，如「Torraco 概念奠基专著」")
+    im = sub.add_parser("import", help="读学员从 WoS / Scopus 导出的文件 → records.csv（合并去重，不连网）")
+    im.add_argument("-i", "--inputs", nargs="+", required=True,
+                    help="WoS 纯文本 / WoS 制表符分隔 / Scopus CSV / RIS，可多个（WoS 分批导出的全给上）")
+    im.add_argument("-c", "--config", help="检索配置.json：给了才能算命中块数，并读 sentinels 查种子")
+    im.add_argument("-o", "--out", default="records")
+    im.add_argument("--also", nargs="*", help="一并合并的 records.csv（如 fetch 抓的 OpenAlex 结果），来源按它的 found_via 记")
+    im.add_argument("--source", help="认不出来源的 RIS 记成哪个库，如 WoS / Scopus")
+    im.add_argument("--sentinels", nargs="*", help="种子 DOI（不给就读配置里的 sentinels）")
     args = ap.parse_args()
 
     if not MAILTO and args.cmd in ("probe", "recall", "fetch", "cite", "epmc", "add"):
@@ -1051,6 +1376,9 @@ def main():
         return
     if args.cmd == "add":
         cmd_add(args)
+        return
+    if args.cmd == "import":
+        cmd_import(args)
         return
     cfg = load_cfg(args.config)
     {"probe": cmd_probe, "recall": cmd_recall, "fetch": cmd_fetch, "cite": cmd_cite}[args.cmd](cfg, args)
