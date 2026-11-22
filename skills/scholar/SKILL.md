@@ -49,6 +49,7 @@ node <skill>/scripts/scholar.mjs <命令> [参数]
 ## 规矩
 
 - **`snippet` 不是摘要**，是谷歌截的片段，不要当摘要写进报告。要摘要、完整作者、完整刊名和 DOI，用 `openalex` 的 `verify`。
+- **别的 skill 的脚本在哪**：`openalex`、`cnki`、`scholar`、`journal-rank` 和本 skill 装在同一个 skills 文件夹里，脚本就是 `<本 skill 的文件夹>/../<skill 名>/scripts/<skill 名>.mjs`（比如 `../openalex/scripts/openalex.mjs`）。那里没有就当没装，按本 skill 写的「没装」办法走；**不要在整个用户目录里 `find` 或搜索**（慢，还会弹出系统的权限窗口）。
 - 谷歌学术的结果**不是 Web of Science / Scopus 的检索结果**，覆盖面和收录标准都不同。要按期刊级别筛，用 `journal-rank` 查刊名（先拿到完整刊名），报告里写明筛选方式。
 - `CITATION` 条目多半信息不全、可能是错误引用，用之前先验真。
 - **不自动破解验证码**。遇到验证码只能请用户自己点。有的网络（手机热点、代理）几乎每页都要点，开始检索前提醒用户留在电脑旁。

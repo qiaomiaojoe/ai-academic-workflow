@@ -4,6 +4,12 @@ AI学术工作流 skills（乔淼PhD · AI学术训练营）。整个仓库一�
 
 版本号怎么升：改措辞、修毛病 → 第三位（1.1.0 → 1.1.1）；加 skill、删 skill、改了 skill 的输入或产出文件 → 第二位（1.1.0 → 1.2.0）；整套推倒重来 → 第一位。新的写在最上面。
 
+## 1.4.5（2026-11-22）
+
+（改措辞，升第三位。）
+
+- **用别的 skill 的脚本时，直接到同一个 skills 文件夹里找**：`lit-verify`、`lit-pdf-zotero`、`pxyv-search`、`journal-rank`、`scholar` 会用 `openalex`、`cnki`、`scholar`、`journal-rank` 自带的脚本，以前只写「用 `openalex` skill 的 `verify`」，没写脚本在哪。课程 skills 装在全局时 AI 一猜就中；装在项目文件夹里时，AI 会去整个用户目录里 `find`，macOS 上会弹「访问下载文件夹」「访问 OneDrive」之类的权限窗口。现在写明脚本是 `<本 skill 的文件夹>/../<skill 名>/scripts/<skill 名>.mjs`，那里没有就当没装，不许搜整个用户目录。
+
 ## 1.4.4（2026-11-20）
 
 （加了输入方式，按规矩该升第二位；乔淼定这次只升第三位。）

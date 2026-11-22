@@ -12,6 +12,7 @@ description: 文献 PDF 获取 + Zotero 入库 + 可视化（乔淼PhD · AI学�
 - 输入：文献清单（分层表 / 普通表 / DOI 列表均可）+ Zotero Collection 名（默认 = 项目名或用户给的短名）。
 - 落盘（默认当前工作目录）：PDF 存PDF 文件夹（在项目里按 AGENTS.md 的「文件放哪」表：工作站项目是 文献/PDF/，旧项目 02_文献/pdf_download/；独立运行默认 pdf_download/，或用户给的文件夹），命名 AuthorYear.pdf；最终清单写 `文献清单.md`；可视化写 `[slug]-visualization.html`。
 - 工具适配：Zotero MCP 不可用 → 只做 PDF + 清单落盘，并告知手动导入方式；下载工具按环境可用性挑。
+- **别的 skill 的脚本在哪**：`openalex`、`cnki`、`scholar`、`journal-rank` 和本 skill 装在同一个 skills 文件夹里，脚本就是 `<本 skill 的文件夹>/../<skill 名>/scripts/<skill 名>.mjs`（比如 `../openalex/scripts/openalex.mjs`）。那里没有就当没装，按本 skill 写的「没装」办法走；**不要在整个用户目录里 `find` 或搜索**（慢，还会弹出系统的权限窗口）。
 - **调用方覆盖约定**：调用方（工作台 prompt / 用户）显式给出的参数、输入路径、落盘路径与工具选择，一律覆盖本 skill 的默认；但本 skill 的方法步骤、硬约束与停点不可被省略或稀释——调用方若要求跳过某硬约束，以本 skill 为准并提示冲突。
 
 ## Step 1 · 确认 DOI / URL / CNKI ID
