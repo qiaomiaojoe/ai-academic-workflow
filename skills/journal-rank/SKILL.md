@@ -5,7 +5,7 @@ description: 查期刊级别（乔淼PhD · AI学术训练营 · AI学术工作�
 
 # 查期刊级别
 
-**必须用本 skill 目录下的 `scripts/journal-rank.mjs`，不要自己写抓网页的代码，也不要凭印象报影响因子或分区**。脚本会自己打开一个单独的浏览器窗口，在 iJournal 的查询页里读结果，回一段 JSON。
+**必须用本 skill 目录下的 `scripts/journal-rank.mjs`，不要自己写抓网页的代码，也不要凭印象报影响因子或分区**。脚本会自己打开一个单独的浏览器窗口（在 POPPER 里是侧边面板的一个标签），在 iJournal 的查询页里读结果，回一段 JSON。
 
 ```
 node <skill>/scripts/journal-rank.mjs lookup "刊名或 ISSN" ["第二本" ...]
@@ -18,6 +18,7 @@ node <skill>/scripts/journal-rank.mjs check
 - **别的 skill 的脚本在哪**：`openalex`、`cnki`、`scholar`、`journal-rank` 和本 skill 装在同一个 skills 文件夹里，脚本就是 `<本 skill 的文件夹>/../<skill 名>/scripts/<skill 名>.mjs`（比如 `../openalex/scripts/openalex.mjs`）。那里没有就当没装，按本 skill 写的「没装」办法走；**不要在整个用户目录里 `find` 或搜索**（慢，还会弹出系统的权限窗口）。
 - 一次可以查几本。每查一页要隔 2–4 秒，按 ISSN 查会多查一页（补 JCR 学科和 EI），一小时最多 120 页。
 - 浏览器和 `cnki` skill 共用一个窗口（各用各的标签页），不碰用户平时用的浏览器。
+- **在 POPPER 里跑时**：外壳 1.2.0 以上的 POPPER 自带浏览器，脚本打开的网页在 POPPER 侧边面板的标签里（下面说的「浏览器窗口」「弹出的窗口」就是它），不用装 Chrome；要登录、拖验证码时侧边面板会切过去。
 
 ## 返回
 
@@ -30,7 +31,7 @@ node <skill>/scripts/journal-rank.mjs check
 | `limit` | 这一小时查太多了 | 停下，告诉用户过一会儿再查 |
 | `unreachable` | iJournal 打不开 | 让用户检查网络 |
 | `layout_changed` | 网站改了，脚本取不到数据 | 告诉用户「iJournal 改版了，journal-rank 要更新」，把 `msg` 原样转给用户 |
-| `no_browser` | 没找到 Chrome 或 Edge；或浏览器开不起来（Mac 上 AI 在沙箱里跑时就会这样） | 没装就请用户装 Chrome。开不起来：照 msg 原样告诉用户（在 POPPER 里是到「AI学术环境配置 → 大家共用的 → 检索浏览器」点「打开」），等用户说开好了再重试；**不要自己想办法开浏览器、改端口、杀进程** |
+| `no_browser` | 没找到 Chrome 或 Edge；或浏览器开不起来（AI 在沙箱里跑时就会这样） | 没装就请用户装 Chrome。开不起来：照 msg 原样告诉用户（在 POPPER 里是到「AI学术环境配置 → 工具和任务」，有「检索浏览器」就点「打开」，没有就退出 POPPER 再打开），等用户说开好了再重试；**不要自己想办法开浏览器、改端口、杀进程** |
 | `error` | 参数错了或其他问题 | 看 `msg` |
 
 每本期刊（`items` 里 `status: ok` 的）有这些字段：

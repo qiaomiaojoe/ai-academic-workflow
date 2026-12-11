@@ -26,7 +26,7 @@ description: 文献 PDF 获取 + Zotero 入库 + 可视化（乔淼PhD · AI学�
 ## Step 3 · 查找 PDF 并落盘
 
 - 英文优先 `scansci-pdf`（`scansci_pdf_download`，有 DOI 就用 DOI）→ Open Access（Unpaywall / OpenAlex / 出版商 OA）→ 作者自存档 → preprint（arXiv / SSRN / OSF）
-- 中文用 `cnki` skill 的 `download <行号或详情页链接> --dir 文献/PDF`（要用户先在它的浏览器窗口里登录；回 `need_login` 就运行 `open` 请用户登录，不问账号密码）。`no_access` / `need_payment` 的标 no-pdf 列给用户，不去点付费
+- 中文用 `cnki` skill 的 `download <行号或详情页链接> --dir 文献/PDF`（要用户先在它的浏览器窗口（在 POPPER 里是侧边面板）里登录；回 `need_login` 就运行 `open` 请用户登录，不问账号密码）。`no_access` / `need_payment` 的标 no-pdf 列给用户，不去点付费
 - 找不到的标 "no-pdf"；**不从可疑来源硬凑**。
 
 最终清单落盘（下游文献分析在 Zotero 不可用时的兜底元数据）：

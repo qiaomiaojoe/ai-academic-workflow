@@ -62,7 +62,7 @@ const devtools = (p, method = 'GET') => new Promise((res, rej) => {
 });
 
 // 沙箱里开不起浏览器（建不了资料文件夹、Chrome 起来就退，11-07 实测）：POPPER 在沙箱外替它开（内容 1.5.2）
-const IN_POPPER = '如果是在 AI学术工作站（POPPER）里让 AI 跑的：AI 的沙箱里开不了浏览器，请到 POPPER 左下角「AI学术环境配置」→「大家共用的」→「检索浏览器」点「打开」，再让 AI 重试（AI 别自己想办法开）。';
+const IN_POPPER = '如果是在 AI学术工作站（POPPER）里让 AI 跑的：请到 POPPER 左下角「AI学术环境配置」→「工具和任务」，「文献检索」那一组有「检索浏览器」就点「打开」，没有这一行就退出 POPPER 再打开，然后再让 AI 重试（AI 别自己想办法开）。';
 async function ensureBrowser() {
   // POPPER 交任务时可能刚替它开了浏览器，多等两三秒
   for (let i = 0; i < 6; i++) { try { await devtools('/json/version'); return; } catch {} if (i < 5) await sleep(500); }
