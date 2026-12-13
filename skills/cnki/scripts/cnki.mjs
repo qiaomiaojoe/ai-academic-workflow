@@ -168,7 +168,9 @@ const HOOK = `(() => { const o = XMLHttpRequest.prototype.open, s = XMLHttpReque
 
 function pageState() {
   const cap = document.querySelector('#tcaptcha_transform_dy, #tcaptcha_iframe, .tencent-captcha');
-  const captcha = !!(cap && cap.getBoundingClientRect().top >= 0 && cap.getBoundingClientRect().height > 0) || /拖动下方拼图|完成验证|安全验证/.test(document.body?.innerText.slice(0, 3000) || '');
+  // 知网自己的拼图验证（12 月起）：整页跳到 /verify/home，海外版是英文提示
+  const captcha = !!(cap && cap.getBoundingClientRect().top >= 0 && cap.getBoundingClientRect().height > 0) || /\/verify\//.test(location.pathname) || !!document.querySelector('.verifybox, .verify-move-block')
+    || /拖动下方拼图|完成验证|安全验证|security verification|complete verification/i.test(document.body?.innerText.slice(0, 3000) || '');
   return { url: location.href, title: document.title, ready: document.readyState, tpl: !!window.__cnkiTpl, captcha };
 }
 
@@ -196,11 +198,11 @@ async function gridSearch(o) {
     const r = await fetch(window.__cnkiGrid, { method: 'POST', credentials: 'include', body: b,
       headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8', 'X-Requested-With': 'XMLHttpRequest' } });
     const text = await r.text();
-    return { code: r.status, text, doc: new DOMParser().parseFromString(text, 'text/html') };
+    return { code: r.status, url: r.url, text, doc: new DOMParser().parseFromString(text, 'text/html') };
   };
   const check = res => {
     if (res.code === 418 || res.code === 403 || res.code === 429) return { status: 'blocked', msg: `知网拒绝了请求（HTTP ${res.code}），多半是被当成了机器人` };
-    if (/tcaptcha|拖动下方拼图|安全验证/.test(res.text) && !res.doc.querySelector('#briefBox')) return { status: 'captcha', msg: '知网要拖验证码' };
+    if ((/\/verify\//.test(res.url || '') || /tcaptcha|verifybox|captchaType|拖动下方拼图|安全验证|security verification/i.test(res.text)) && !res.doc.querySelector('#briefBox')) return { status: 'captcha', msg: '知网要拖验证码' };
     if (res.code !== 200) return { status: 'error', msg: `知网回了 HTTP ${res.code}` };
     if (!res.doc.querySelector('#briefBox')) return { status: 'layout_changed', msg: '检索结果的页面结构变了', sample: clean(res.doc.body?.textContent).slice(0, 200) };
     return null;
@@ -259,7 +261,11 @@ async function openResults(b, query) {
         try { s = await b.run(pageState); } catch { continue; }
         if (s.tpl || s.captcha || /^chrome-error:/.test(s.url) || (s.ready === 'complete' && i > 30)) break;
       }
-      if (s?.captcha) { await waitCaptcha(b); s = await b.run(pageState); }
+      if (s?.captcha) {
+        await waitCaptcha(b);
+        // 新验证码拖完会跳回结果页，要等它重新加载、发出检索请求
+        for (let i = 0; i < 40; i++) { await sleep(500); try { s = await b.run(pageState); } catch { continue; } if (s.tpl || s.captcha) break; }
+      }
       if (s?.tpl) { writeJson(STATE, { ...readJson(STATE, {}), host: h.name, hostAt: Date.now() }); return h; }
       tried.push(`${h.name}：${/^chrome-error:/.test(s?.url || '') ? '打不开（' + (s.title || '网络或证书错误') + '）' : '页面加载了但没发出检索请求'}`);
     }
@@ -358,7 +364,8 @@ function downloadLinks() {
 function orderState() {
   const text = (document.body?.innerText || '').replace(/\s+/g, ' ').slice(0, 1500);
   const cap = document.querySelector('#tcaptcha_transform_dy, #tcaptcha_iframe, .tencent-captcha');
-  return { url: location.href, text, captcha: !!(cap && cap.getBoundingClientRect().height > 0) || /拖动下方拼图|完成验证|安全验证/.test(text) };
+  return { url: location.href, text, captcha: !!(cap && cap.getBoundingClientRect().height > 0) || /\/verify\//.test(location.pathname) || !!document.querySelector('.verifybox, .verify-move-block')
+    || /拖动下方拼图|完成验证|安全验证|security verification|complete verification/i.test(text) };
 }
 
 const safeName = s => String(s || '未命名').replace(/[\\/:*?"<>|\r\n\t]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80).trim();
