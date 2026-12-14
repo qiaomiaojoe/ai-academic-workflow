@@ -33,6 +33,7 @@ const DATA = (() => {
 })();
 const STATE = path.join(DATA, 'state.json');
 const LAST = path.join(DATA, 'last-search.json');
+const LINKS = path.join(DATA, 'links.json'); // 检索结果里见过的详情页链接 → 篇名，详情页要验证码又没人拖时按篇名改走检索
 const PORT = Number(process.env.CNKI_PORT) || 19333;
 const HOURLY_LIMIT = 150; // 一小时内最多发给知网的请求数，防止被当成机器人
 const HOSTS = [ // 先国内站；证书错 / 打不开就换海外版
@@ -274,14 +275,16 @@ async function openResults(b, query) {
 }
 
 // 有验证码：把窗口提到前面，等学员拖完（最多 3 分钟）
-async function waitCaptcha(b) {
+// soft：等不到就回 false，不报错（详情页用：没人拖就改走检索）
+async function waitCaptcha(b, secs = 180, soft = false) {
   await b.cmd('Page.bringToFront').catch(() => {});
-  process.stderr.write('知网要拖验证码：请在弹出的浏览器窗口里拖一下拼图，拖完脚本会自己接着做（最多等 3 分钟）\n');
-  for (let i = 0; i < 90; i++) {
+  process.stderr.write(`知网要拖验证码：请在弹出的浏览器窗口里拖一下拼图，拖完脚本会自己接着做（最多等 ${secs >= 120 ? secs / 60 + ' 分钟' : secs + ' 秒'}）\n`);
+  for (let i = 0; i < secs / 2; i++) {
     await sleep(2000);
     const s = await b.run(pageState).catch(() => null);
-    if (s && !s.captcha) return;
+    if (s && !s.captcha) return true;
   }
+  if (soft) return false;
   throw new Stop('captcha', '知网要拖验证码，3 分钟内没拖完。请在浏览器窗口里拖完后再运行一次');
 }
 
@@ -296,6 +299,10 @@ async function search(b, o) {
   for (let attempt = 0; attempt < 2; attempt++) {
     await pace(o.page > 1 ? 2 : 1);
     const r = await b.run(gridSearch, o);
+    if (r.status === 'ok' && r.rows?.length) { // 记下链接和篇名，最多留 3000 条
+      const seen = { ...readJson(LINKS, {}) }; for (const x of r.rows) if (x.link && x.title) { delete seen[x.link]; seen[x.link] = x.title; }
+      const keys = Object.keys(seen); try { writeJson(LINKS, Object.fromEntries(keys.slice(-3000).map(k => [k, seen[k]]))); } catch {}
+    }
     if (r.status !== 'captcha') return r;
     if (attempt) break;
     await openResults(b, o.query); // 让验证码在页面上露出来，等学员拖完再查一次
@@ -540,15 +547,37 @@ async function main() {
     }
     if (cmd === 'detail' || cmd === 'export') {
       const links = pos.filter(p => /^https?:/.test(p)), ids = resolveIds(pos.filter(p => !/^https?:/.test(p)));
+      const failed = []; let nobody = false; // nobody：要验证码没人拖，后面的链接不再开详情页
       for (const url of links) { // 知网详情页链接：打开页面读它的条目编号
-        await pace(); await b.cmd('Page.navigate', { url });
         let id = '';
-        for (let i = 0; i < 40 && !id; i++) { await sleep(500); id = await b.run(() => document.querySelector('#export-id')?.value || '').catch(() => ''); }
-        if (!id) throw new Stop((await b.run(pageState).catch(() => ({}))).captcha ? 'captcha' : 'layout_changed', `详情页上取不到条目编号：${url}`);
+        if (!nobody) {
+          await pace(); await b.cmd('Page.navigate', { url });
+          for (let i = 0; i < 40 && !id; i++) {
+            await sleep(500); id = await b.run(() => document.querySelector('#export-id')?.value || '').catch(() => '');
+            if (id || i % 4 !== 3 || !(await b.run(pageState).catch(() => ({}))).captcha) continue;
+            if (!(await waitCaptcha(b, 60, true))) { nobody = true; break; } // 提到前面等 1 分钟
+            i = 0; // 拖完了：等它跳回详情页；没跳回就再开一次
+            if (!/\/kcms2?\//.test((await b.run(pageState).catch(() => ({}))).url || '')) { await pace(); await b.cmd('Page.navigate', { url }); }
+          }
+        }
+        if (!id && (nobody || (await b.run(pageState).catch(() => ({}))).captcha)) { // 没人拖：按篇名检索，取篇名一样的那条
+          nobody = true;
+          const title = readJson(LINKS, {})[url];
+          if (!title) { failed.push({ link: url, error: '详情页要拖验证码、没人拖；这条链接不是本机检索结果里的，不知道篇名，没法改走检索。请用 search 按篇名检索，再用行号取' }); continue; }
+          try {
+            const r = await search(b, searchOptions(title, { field: '篇名', size: 5 }));
+            const row = (r.rows || []).find(x => norm(x.title) === norm(title));
+            if (row) { process.stderr.write(`没人拖验证码，改按篇名检索取到：${title}\n`); ids.push(row.id); }
+            else failed.push({ link: url, title, error: '详情页要拖验证码、没人拖；按篇名检索也没找到篇名一样的' });
+          } catch (e) { failed.push({ link: url, title, error: `详情页要拖验证码、没人拖；改按篇名检索也没成：${e.message}` }); }
+          continue;
+        }
+        if (!id) { failed.push({ link: url, error: '详情页上取不到条目编号（页面结构变了，或者这个链接已经失效）' }); continue; }
         ids.push(id);
       }
+      if (!ids.length && failed.length) throw new Stop(nobody ? 'captcha' : 'layout_changed', failed.map(f => f.error + '：' + (f.title || f.link.slice(0, 80))).join('\n'), { failed });
       if (!ids.length) throw new Stop('error', '要给行号、条目编号或知网链接');
-      const metas = await exportIds(b, ids);
+      const metas = [...await exportIds(b, ids), ...failed];
       if (cmd === 'detail') return { status: 'ok', items: metas };
       const good = metas.filter(m => !m.error), ris = good.map(toRis).join('\r\n');
       if (opt.to === 'zotero') {
